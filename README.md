@@ -20,7 +20,25 @@ Requires macOS 13 or later and an iCloud+ subscription (Hide My Email is part of
 
 ## Install
 
-Build from source (needs Xcode or the Swift toolchain):
+Download **[HideMyEmail-OneClick.zip](https://github.com/lgibelli/hidemyemail-oneclick/releases/latest/download/HideMyEmail-OneClick.zip)**,
+unzip it and move **HideMyEmail OneClick** to Applications. Releases are signed
+with a Developer ID and notarized by Apple, so they open normally.
+
+The app opens a sign-in window on first launch. Sign in with your Apple
+Account there, and tick **Keep me signed in**.
+
+## Updates
+
+The app checks for a new version once a day, downloads it in the background,
+and installs it when you're not using the app. The menu bar icon disappears
+for a moment while the app relaunches. To choose updates yourself, turn off
+**Install Updates Automatically** in the menu; **Check for Updates…** checks
+right away. Updates are verified with an Ed25519 signature and Apple's code
+signature before they install (see [docs/RELEASING.md](docs/RELEASING.md)).
+
+## Build from source
+
+Needs Xcode or the Swift toolchain:
 
 ```sh
 git clone https://github.com/lgibelli/hidemyemail-oneclick.git
@@ -28,20 +46,18 @@ cd hidemyemail-oneclick
 make install        # builds, copies to /Applications and opens it
 ```
 
-The app opens a sign-in window on first launch. Sign in with your Apple
-Account there, and tick **Keep me signed in**.
-
-### Signing
-
-`make app` signs ad-hoc by default. The Keychain trusts the app by its
-signature, and an ad-hoc signature changes with every build, so macOS asks
-again for access to the saved session after each rebuild. If you have an
-Apple Development or Developer ID certificate, sign with it instead:
+`make app` signs ad-hoc by default. macOS knows the app by its signature, and
+an ad-hoc one changes with every build, so the Keychain asks again for access
+to the saved session after each rebuild. If you have a signing certificate,
+use it:
 
 ```sh
 security find-identity -v -p codesigning
 SIGN_IDENTITY="<identity hash or name>" make install
 ```
+
+A build you make yourself doesn't auto-update to official releases: Sparkle
+only accepts updates signed by the same team as the running app.
 
 ## How sign-in works
 
@@ -77,7 +93,8 @@ to try again later. It does not work around the limit.
 ## Privacy
 
 - Session cookies stay in your login Keychain (item `hidemyemail-oneclick`).
-- The app talks only to Apple's iCloud servers. It has no analytics or telemetry.
+- The app talks to Apple's iCloud servers, and to GitHub once a day for the
+  update feed. It has no analytics or telemetry.
 - The recent-addresses list and settings are stored in the app's preferences.
 - **Sign Out** deletes the saved session from the Keychain.
 
@@ -93,7 +110,9 @@ The code is in two parts:
 
 - `Sources/OneClickCore`: cookie jar, iCloud client and label logic, all unit-tested.
 - `Sources/HideMyEmailOneClick`: the AppKit app: status menu, sign-in window,
-  global hotkey, Keychain and browser-tab labels.
+  global hotkey, Keychain, browser-tab labels and Sparkle updates.
+
+Releases: see [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Disclaimer
 

@@ -9,6 +9,7 @@ import UserNotifications
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     private let session = SessionController()
     private let recents = RecentAddresses()
+    private let updater = Updater()
     private var statusItem: NSStatusItem!
     private var hotKey: HotKey?
     private var signInWindow: SignInWindowController?
@@ -47,6 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
                          "Choose Sign In from the HideMyEmail OneClick menu to keep creating addresses.")
         }
         session.start()
+        updater.isIdle = { [weak self] in
+            guard let self else { return true }
+            return !self.busy && self.signInWindow == nil
+        }
 
         // `open -a "HideMyEmail OneClick" --args --sign-in` opens the sign-in window right away.
         if CommandLine.arguments.contains("--sign-in") || (!session.isSignedIn && session.saved.signedInAt == nil) {
@@ -201,6 +206,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
         menu.addItem(item("Manage Addresses on iCloud.com", #selector(openICloud)))
+        if updater.isAvailable {
+            menu.addItem(.separator())
+            let check = item("Check for Updates…", #selector(checkForUpdates))
+            check.isEnabled = updater.canCheckForUpdates
+            menu.addItem(check)
+            let auto = item("Install Updates Automatically", #selector(toggleAutomaticUpdates))
+            auto.state = updater.installsAutomatically ? .on : .off
+            menu.addItem(auto)
+        }
         menu.addItem(.separator())
         let quit = item("Quit HideMyEmail OneClick", #selector(NSApplication.terminate(_:)))
         quit.target = NSApp
@@ -240,6 +254,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
             notify("Couldn't change Open at Login", error.localizedDescription)
         }
     }
+
+    @objc private func checkForUpdates() { updater.checkForUpdates() }
+
+    @objc private func toggleAutomaticUpdates() { updater.installsAutomatically.toggle() }
 
     @objc private func openICloud() {
         NSWorkspace.shared.open(URL(string: "https://www.icloud.com/icloudplus/")!)
