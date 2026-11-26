@@ -1,0 +1,25 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: swift test
+      - name: Build app (universal, ad-hoc signed)
+        run: UNIVERSAL=1 scripts/build-app.sh
+      - name: Package
+        run: cd build && ditto -c -k --keepParent "HideMyEmail OneClick.app" HideMyEmail-OneClick.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HideMyEmail-OneClick
+          path: build/HideMyEmail-OneClick.zip
