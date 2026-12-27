@@ -34,22 +34,30 @@ extension URLSession: HTTPTransport {
 public final class ICloudClient {
     public static let webOrigin = "https://www.icloud.com"
     public static let validateURL = URL(string: "https://setup.icloud.com/setup/ws/1/validate")!
+    static let accountLoginURL = URL(string: "https://setup.icloud.com/setup/ws/1/accountLogin")!
 
     /// Called whenever Apple rotates a cookie, so the caller can persist the jar.
     public var onJarChange: ((CookieJar) -> Void)?
+    /// Called when `refreshSession` has replaced an ended session with a new one.
+    public var onRenew: (() -> Void)?
     public private(set) var jar: CookieJar {
         didSet { if jar != oldValue { onJarChange?(jar) } }
     }
     public private(set) var account: Account?
+    /// Lets `refreshSession` start a new session once Apple ends this one.
+    public private(set) var renewal: RenewalToken?
+    private var refreshing: Task<Account, Error>?
     public var web: WebClientInfo
     public let clientID: String
     private let transport: HTTPTransport
 
-    public init(jar: CookieJar, account: Account? = nil, web: WebClientInfo = .fallback,
+    public init(jar: CookieJar, account: Account? = nil, renewal: RenewalToken? = nil,
+                web: WebClientInfo = .fallback,
                 clientID: String = UUID().uuidString.uppercased(),
                 transport: HTTPTransport = URLSession.iCloudSession()) {
         self.jar = jar
         self.account = account
+        self.renewal = renewal
         self.web = web
         self.clientID = clientID
         self.transport = transport
@@ -59,12 +67,46 @@ public final class ICloudClient {
     /// answers with fresh cookies, so calling this regularly keeps the session alive.
     @discardableResult
     public func validateSession() async throws -> Account {
-        let (status, json) = try await send("GET", Self.validateURL, body: nil)
+        let (status, json) = try await send("POST", Self.validateURL, body: nil)
         guard status == 200, let json, json["dsInfo"] != nil else {
             throw Self.error(from: json, status: status)
         }
         let account = try Self.account(from: json)
         self.account = account
+        return account
+    }
+
+    /// Checks the session and, if Apple has ended it, starts a new one with the
+    /// renewal token. Throws `.signedOut` only when the user has to sign in again.
+    /// Calls made while one is running share its result.
+    @discardableResult
+    public func refreshSession() async throws -> Account {
+        if let refreshing { return try await refreshing.value }
+        let task = Task {
+            do {
+                return try await validateSession()
+            } catch ICloudError.signedOut where renewal != nil {
+                return try await renewSession()
+            }
+        }
+        refreshing = task
+        defer { refreshing = nil }
+        return try await task.value
+    }
+
+    private func renewSession() async throws -> Account {
+        guard let renewal else { throw ICloudError.signedOut }
+        // Unlike other calls this one works without cookies: they may all have expired.
+        let (status, json) = try await send("POST", Self.accountLoginURL, body: renewal.loginBody,
+                                            needsCookies: false)
+        if status >= 500 || status == 408 || status == 429 { throw ICloudError.http(status: status) }
+        // hsaChallengeRequired: Apple no longer trusts this browser and wants a 2FA code.
+        guard status == 200, let json, json["dsInfo"] != nil,
+              json["hsaChallengeRequired"] as? Bool != true
+        else { throw ICloudError.signedOut }
+        let account = try Self.account(from: json)
+        self.account = account
+        onRenew?()
         return account
     }
 
@@ -95,7 +137,7 @@ public final class ICloudClient {
         return json
     }
 
-    private func send(_ method: String, _ url: URL, body: [String: Any]?) async throws
+    private func send(_ method: String, _ url: URL, body: [String: Any]?, needsCookies: Bool = true) async throws
         -> (status: Int, json: [String: Any]?)
     {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
@@ -107,7 +149,8 @@ public final class ICloudClient {
         if let dsid = account?.dsid { query.append(URLQueryItem(name: "dsid", value: dsid)) }
         components.queryItems = query
         guard let requestURL = components.url else { throw ICloudError.badResponse("bad URL") }
-        guard let cookie = jar.header(for: requestURL) else { throw ICloudError.signedOut }
+        let cookie = jar.header(for: requestURL)
+        if cookie == nil, needsCookies { throw ICloudError.signedOut }
 
         var request = URLRequest(url: requestURL)
         request.httpMethod = method
@@ -122,6 +165,9 @@ public final class ICloudClient {
         }
 
         let (data, response) = try await transport.send(request)
+        if renewal != nil, let token = response.value(forHTTPHeaderField: "X-Apple-Session-Token"), !token.isEmpty {
+            renewal?.sessionToken = token
+        }
         jar.absorb(response)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         return (response.statusCode, json)
@@ -145,6 +191,8 @@ public final class ICloudClient {
 
         if code == "-41015" { return .rateLimited(message: message ?? "rate limited") }
         if [401, 421, 450].contains(status) { return .signedOut }
+        // A server failure says nothing about the session, whatever its text mentions.
+        if status >= 500 { return message.map { .apple(code: code, message: $0) } ?? .http(status: status) }
         let lower = message?.lowercased() ?? ""
         if lower.contains("session") || lower.contains("x-apple-webauth") { return .signedOut }
         if status != 200, message == nil { return .http(status: status) }
@@ -166,7 +214,8 @@ public final class ICloudClient {
             appleID: ds["appleId"] as? String,
             fullName: name.isEmpty ? nil : name,
             mailServiceURL: mail,
-            hideMyEmailAvailable: ds["isHideMyEmailFeatureAvailable"] as? Bool
+            hideMyEmailAvailable: ds["isHideMyEmailFeatureAvailable"] as? Bool,
+            extendedLogin: json["isExtendedLogin"] as? Bool
         )
     }
 

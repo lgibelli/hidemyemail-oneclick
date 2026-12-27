@@ -9,15 +9,18 @@ import WebKit
 /// passes through the app's code, only through Apple's page.
 @MainActor
 final class SignInWindowController: NSWindowController, NSWindowDelegate, WKNavigationDelegate,
-    WKUIDelegate, WKHTTPCookieStoreObserver
+    WKUIDelegate, WKHTTPCookieStoreObserver, WKScriptMessageHandler
 {
-    typealias Attempt = (_ cookies: [HTTPCookie], _ web: WebClientInfo) async -> Bool
+    typealias Attempt = (_ cookies: [HTTPCookie], _ web: WebClientInfo, _ renewal: RenewalToken?) async -> Bool
 
     private let webView: WKWebView
     private let statusLabel = NSTextField(labelWithString: "")
     private let attempt: Attempt
     private let onFinish: (_ signedIn: Bool) -> Void
     private var checkPending = false
+    private var checking = false
+    private var checkAgain = false
+    private var renewal: RenewalToken?
     private var lastTriedSession: String?
     private var finished = false
 
@@ -29,6 +32,11 @@ final class SignInWindowController: NSWindowController, NSWindowDelegate, WKNavi
         // Nothing is written to disk here: the session is kept only in the Keychain.
         config.websiteDataStore = .nonPersistent()
         config.applicationNameForUserAgent = Self.safariUserAgentSuffix
+        // Main frame only: Apple's password form is in a frame of its own.
+        for script in [RenewalToken.captureScript, SignInPage.hidePasskeyScript] {
+            config.userContentController.addUserScript(WKUserScript(
+                source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         webView = WKWebView(frame: .zero, configuration: config)
 
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 760),
@@ -43,6 +51,7 @@ final class SignInWindowController: NSWindowController, NSWindowDelegate, WKNavi
 
         webView.navigationDelegate = self
         webView.uiDelegate = self
+        config.userContentController.add(self, name: RenewalToken.messageName)
         setStatus("Sign in with your Apple Account. Tick “Keep me signed in” so the session lasts longer.")
 
         let store = config.websiteDataStore.httpCookieStore
@@ -63,6 +72,13 @@ final class SignInWindowController: NSWindowController, NSWindowDelegate, WKNavi
     }
 
     // MARK: - Detecting the signed-in session
+
+    /// The page is signing in; keep the token that can renew the session later.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, message.frameInfo.securityOrigin.host == "www.icloud.com",
+              let token = RenewalToken(message: message.body) else { return }
+        renewal = token
+    }
 
     nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
         Task { @MainActor in self.scheduleCheck() }
@@ -85,6 +101,19 @@ final class SignInWindowController: NSWindowController, NSWindowDelegate, WKNavi
 
     private func check() async {
         guard !finished else { return }
+        // One at a time, or a slow check and the next one would both sign in.
+        if checking {
+            checkAgain = true
+            return
+        }
+        checking = true
+        defer {
+            checking = false
+            if checkAgain {
+                checkAgain = false
+                scheduleCheck()
+            }
+        }
         let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
         let jar = CookieJar(httpCookies: cookies)
         guard jar.hasICloudSession else { return }
@@ -98,7 +127,7 @@ final class SignInWindowController: NSWindowController, NSWindowDelegate, WKNavi
         var web = WebClientInfo.fallback.updated(fromRequestURLs: await pageRequestURLs())
         if let agent = await evaluate("navigator.userAgent") as? String { web.userAgent = agent }
 
-        if await attempt(cookies, web) {
+        if await attempt(cookies, web, renewal) {
             finished = true
             close()
         } else {
@@ -121,6 +150,8 @@ final class SignInWindowController: NSWindowController, NSWindowDelegate, WKNavi
 
     func windowWillClose(_ notification: Notification) {
         webView.configuration.websiteDataStore.httpCookieStore.remove(self)
+        // The content controller holds its handler strongly.
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: RenewalToken.messageName)
         webView.stopLoading()
         onFinish(finished)
     }

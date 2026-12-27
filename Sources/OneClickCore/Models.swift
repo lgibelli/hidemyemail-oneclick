@@ -10,14 +10,17 @@ public struct Account: Codable, Equatable, Sendable {
     public var mailServiceURL: URL
     /// nil when Apple's response did not say.
     public var hideMyEmailAvailable: Bool?
+    /// Whether Apple treats this as a "Keep me signed in" session. nil if it did not say.
+    public var extendedLogin: Bool?
 
     public init(dsid: String, appleID: String? = nil, fullName: String? = nil,
-                mailServiceURL: URL, hideMyEmailAvailable: Bool? = nil) {
+                mailServiceURL: URL, hideMyEmailAvailable: Bool? = nil, extendedLogin: Bool? = nil) {
         self.dsid = dsid
         self.appleID = appleID
         self.fullName = fullName
         self.mailServiceURL = mailServiceURL
         self.hideMyEmailAvailable = hideMyEmailAvailable
+        self.extendedLogin = extendedLogin
     }
 }
 

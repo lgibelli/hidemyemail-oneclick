@@ -11,6 +11,8 @@ struct SavedSession: Codable {
     /// nil once Apple has rejected the session; the jar is kept so its
     /// apple.com trust cookies can make the next sign-in shorter.
     var account: Account?
+    /// nil for sessions saved by versions before renewal existed.
+    var renewal: RenewalToken?
     var web = WebClientInfo.fallback
     var signedInAt: Date?
     var lastChecked: Date?
@@ -31,7 +33,7 @@ final class SessionController {
     /// Called when a background check finds that Apple ended the session.
     var onExpired: (() -> Void)?
 
-    var isSignedIn: Bool { saved.account != nil && saved.jar.hasICloudSession }
+    var isSignedIn: Bool { saved.account != nil && (saved.jar.hasICloudSession || saved.renewal != nil) }
     var account: Account? { saved.account }
 
     /// Cookies to preload into the sign-in window.
@@ -65,13 +67,13 @@ final class SessionController {
         Task { await keepAlive() }
     }
 
-    /// Checks the session with Apple, which also refreshes its cookies.
+    /// Checks the session with Apple, which also refreshes its cookies, and
+    /// renews it if Apple has ended it.
     func keepAlive() async {
-        guard isSignedIn else { return }
+        guard saved.account != nil else { return }
         do {
-            try await validate()
+            try await refresh()
         } catch ICloudError.signedOut {
-            log.notice("Keep-alive: Apple ended the session")
             markExpired()
             onExpired?()
         } catch {
@@ -85,11 +87,11 @@ final class SessionController {
         do {
             return try await client.createAddress(label: label, note: Self.note)
         } catch ICloudError.signedOut {
-            // The token may just be stale. A session check renews it if Apple
-            // still accepts the session; otherwise the user has to sign in.
+            // Refresh the session and try again. Only a refusal from Apple means
+            // the user has to sign in; being offline, say, does not.
             do {
-                try await validate()
-            } catch {
+                try await refresh()
+            } catch ICloudError.signedOut {
                 markExpired()
                 throw ICloudError.signedOut
             }
@@ -99,17 +101,17 @@ final class SessionController {
 
     /// Takes the cookies from a finished web sign-in. Returns true if Apple
     /// accepts them; the saved session is only replaced then.
-    func adopt(cookies: [HTTPCookie], web: WebClientInfo) async -> Bool {
-        let candidate = ICloudClient(jar: CookieJar(httpCookies: cookies), web: web,
+    func adopt(cookies: [HTTPCookie], web: WebClientInfo, renewal: RenewalToken?) async -> Bool {
+        let candidate = ICloudClient(jar: CookieJar(httpCookies: cookies), renewal: renewal, web: web,
                                      clientID: Self.clientID)
         do {
             let account = try await candidate.validateSession()
-            saved = SavedSession(jar: candidate.jar, account: account, web: web,
+            saved = SavedSession(jar: candidate.jar, account: account, renewal: candidate.renewal, web: web,
                                  signedInAt: Date(), lastChecked: Date())
             rebuildClient()
             persist()
             onChange?()
-            log.notice("Signed in; mail service at \(account.mailServiceURL.host ?? "?", privacy: .public)")
+            log.notice("Signed in; mail service at \(account.mailServiceURL.host ?? "?", privacy: .public), \(self.sessionSummary, privacy: .public)")
             return true
         } catch {
             log.notice("Sign-in candidate rejected: \(error.localizedDescription, privacy: .public)")
@@ -126,9 +128,19 @@ final class SessionController {
 
     // MARK: - Private
 
-    private func validate() async throws {
-        let account = try await client.validateSession()
+    private func refresh() async throws {
+        let client = self.client
+        let account: Account
+        do {
+            account = try await client.refreshSession()
+        } catch {
+            // A sign-in or sign-out that finished meanwhile wins, here and below.
+            guard client === self.client else { return }
+            throw error
+        }
+        guard client === self.client else { return }
         saved.account = account
+        saved.renewal = client.renewal
         saved.lastChecked = Date()
         persist()
         onChange?()
@@ -136,20 +148,33 @@ final class SessionController {
 
     private func markExpired() {
         guard saved.account != nil else { return }
+        let hours = saved.signedInAt.map { Int(Date().timeIntervalSince($0) / 3600) } ?? -1
+        log.notice("Apple ended the session \(hours) h after sign-in, \(self.sessionSummary, privacy: .public)")
         saved.account = nil
+        saved.renewal = nil
         rebuildClient()
         persist()
         onChange?()
     }
 
     private func rebuildClient() {
-        client = ICloudClient(jar: saved.jar, account: saved.account, web: saved.web,
-                              clientID: Self.clientID)
-        client.onJarChange = { [weak self] jar in
-            guard let self else { return }
+        let client = ICloudClient(jar: saved.jar, account: saved.account, renewal: saved.renewal,
+                                  web: saved.web, clientID: Self.clientID)
+        self.client = client
+        client.onRenew = { log.notice("Apple ended the session; renewed it without a sign-in") }
+        client.onJarChange = { [weak self, weak client] jar in
+            // A replaced client may still have a request in flight; its cookies are stale.
+            guard let self, let client, client === self.client else { return }
             self.saved.jar = jar
+            self.saved.renewal = client.renewal
             self.persist()
         }
+    }
+
+    /// For the log: what decides how long the session can last. No secrets.
+    private var sessionSummary: String {
+        let extended = saved.account?.extendedLogin.map { $0 ? "yes" : "no" } ?? "unknown"
+        return "keep me signed in: \(extended), renewable: \(saved.renewal == nil ? "no" : "yes")"
     }
 
     private func persist() {

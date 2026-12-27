@@ -108,8 +108,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         } catch {
             busy = false
             flash(.failed)
-            notify("Couldn't create an address", error.localizedDescription)
+            log.error("Could not create an address: \(error.localizedDescription, privacy: .public)")
+            await reportFailure("Couldn't create an address", error.localizedDescription)
         }
+    }
+
+    /// Shows an error as a notification or, if the user has turned those off for
+    /// this app, as an alert: a failed click must not go unexplained.
+    private func reportFailure(_ title: String, _ body: String) async {
+        if Bundle.main.bundleIdentifier != nil {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            if settings.authorizationStatus == .authorized, settings.alertSetting == .enabled,
+               settings.alertStyle != .none {
+                notify(title, body)
+                return
+            }
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = body
+        alert.runModal()
     }
 
     private func resume(label: String) {
@@ -144,8 +163,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUser
         }
         let window = SignInWindowController(
             seed: session.seedCookies,
-            attempt: { [weak self] cookies, web in
-                await self?.session.adopt(cookies: cookies, web: web) ?? false
+            attempt: { [weak self] cookies, web, renewal in
+                await self?.session.adopt(cookies: cookies, web: web, renewal: renewal) ?? false
             },
             onFinish: { [weak self] signedIn in
                 guard let self else { return }

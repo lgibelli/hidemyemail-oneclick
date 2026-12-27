@@ -51,6 +51,7 @@ final class ICloudClientTests: XCTestCase {
         let request = try XCTUnwrap(stub.requests.first)
         XCTAssertEqual(request.value(forHTTPHeaderField: "Cookie"),
                        "X-APPLE-WEBAUTH-TOKEN=t1; X-APPLE-WEBAUTH-USER=u")
+        XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "Origin"), "https://www.icloud.com")
         XCTAssertEqual(saved?.header(for: URL(string: "https://setup.icloud.com/")!),
                        "X-APPLE-WEBAUTH-TOKEN=t2; X-APPLE-WEBAUTH-USER=u")
@@ -125,6 +126,8 @@ final class ICloudClientTests: XCTestCase {
         XCTAssertEqual(ICloudClient.error(from: ["error": ["errorCode": "-40001", "errorMessage": "Bad label"]], status: 200),
                        .apple(code: "-40001", message: "Bad label"))
         XCTAssertEqual(ICloudClient.error(from: nil, status: 503), .http(status: 503))
+        XCTAssertEqual(ICloudClient.error(from: ["error": "Could not load session"], status: 500),
+                       .apple(code: nil, message: "Could not load session"), "an outage is not a sign-out")
     }
 
     func testMailServiceURLFallsBackToPartition() {

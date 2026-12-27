@@ -15,7 +15,8 @@ Requires macOS 13 or later and an iCloud+ subscription (Hide My Email is part of
 - **New Address with Label…**: choose the label yourself.
 - **Recent**: the last few addresses, one click to copy again.
 - **Session kept alive**: the app checks in with iCloud every 30 minutes and
-  after your Mac wakes, and saves the refreshed cookies.
+  after your Mac wakes, saves the refreshed cookies, and renews the session
+  when Apple ends it.
 - Open at Login, no Dock icon.
 
 ## Install
@@ -71,18 +72,31 @@ endpoints that www.icloud.com uses, authenticated with an iCloud web session:
    cookies (including the `HttpOnly` ones that page scripts can't see) and
    checks them with Apple (`setup.icloud.com/setup/ws/1/validate`). If Apple
    accepts them, the app saves them to your login Keychain and closes the window.
+   It also saves the sign-in token and "trusted browser" token that the iCloud
+   page sends to Apple (`/setup/ws/1/accountLogin`) as you sign in. It reads them
+   from the iCloud page, not from the frame where you type your password.
    The web view keeps nothing on disk.
 3. **Use.** Creating an address takes two calls to your account's mail-domain
    service, `/v1/hme/generate` then `/v1/hme/reserve`, carrying those cookies.
 4. **Refresh.** iCloud sends a new session token with its responses. The app
    applies every `Set-Cookie` it receives and checks the session every 30
    minutes and on wake, so the session doesn't lapse for being idle.
-5. **Expiry.** Apple still ends web sessions after a while, whatever the app
-   does. When that happens the menu shows **Sign In…** and you get a
+5. **Renewal.** Apple still ends web sessions after a while, sometimes within
+   hours. The app then sends the saved tokens to `accountLogin` to start a new
+   session, without asking you.
+6. **Expiry.** When Apple refuses the tokens too (they expire, and changing your
+   password should revoke them), the menu shows **Sign In…** and you get a
    notification. The next sign-in may be shorter, because the app keeps Apple's
    "trusted browser" cookies.
 
-Passkey sign-in may not work in the embedded window. Use your email, password and a 2FA code.
+To see how long sessions last and whether they were renewed:
+
+```sh
+log show --last 7d --predicate 'subsystem == "io.github.lgibelli.hidemyemail-oneclick"'
+```
+
+Passkey sign-in isn't available: macOS lets only approved web browsers use another
+site's passkeys. The app hides the button. Use your email, password and a 2FA code.
 
 ## Limits
 
@@ -92,7 +106,9 @@ to try again later. It does not work around the limit.
 
 ## Privacy
 
-- Session cookies stay in your login Keychain (item `hidemyemail-oneclick`).
+- Session cookies and renewal tokens stay in your login Keychain (item
+  `hidemyemail-oneclick`). Like the cookies, the tokens give access to your
+  iCloud web session; they are sent only to Apple.
 - The app talks to Apple's iCloud servers, and to GitHub once a day for the
   update feed. It has no analytics or telemetry.
 - The recent-addresses list and settings are stored in the app's preferences.
@@ -102,13 +118,13 @@ to try again later. It does not work around the limit.
 
 ```sh
 swift build        # debug build
-swift test         # unit tests (cookie handling, API client, labels)
+swift test         # unit tests (cookies, API client, session renewal, labels)
 make run           # build the .app and open it
 ```
 
 The code is in two parts:
 
-- `Sources/OneClickCore`: cookie jar, iCloud client and label logic, all unit-tested.
+- `Sources/OneClickCore`: cookie jar, iCloud client, session renewal and label logic, all unit-tested.
 - `Sources/HideMyEmailOneClick`: the AppKit app: status menu, sign-in window,
   global hotkey, Keychain, browser-tab labels and Sparkle updates.
 
