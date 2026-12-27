@@ -1,4 +1,6 @@
-# HideMyEmail OneClick
+<p align="center"><img src="docs/images/icon.png" width="128" alt="HideMyEmail OneClick icon"></p>
+
+<h1 align="center">HideMyEmail OneClick</h1>
 
 A small macOS menu bar app that creates a new iCloud **Hide My Email** address
 in one click (or with **⌃⌥⌘E** from anywhere), copies it to the clipboard, and
