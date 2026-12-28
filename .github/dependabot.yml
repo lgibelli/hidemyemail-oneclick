@@ -1,0 +1,27 @@
+version: 2
+updates:
+  # Patches and minors in one PR, so they're tested together. What may break
+  # comes in a PR of its own and doesn't hold them up: majors. (Dependabot counts
+  # minors of a 0.x version as safe here, so such a package would need an
+  # exclude-patterns entry.) What merges by itself:
+  # .github/workflows/dependabot-auto-merge.yml. The cooldown leaves time for a
+  # bad release to be caught; security fixes don't wait for it.
+  - package-ecosystem: swift
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  # These wait for a review.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
