@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v13)],
     dependencies: [
         // Self-updates. The package pins the framework archive by checksum.
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.1"),
     ],
     targets: [
         // Networking, cookie and response handling. No UI, fully unit-tested.
